@@ -142,6 +142,41 @@ def get_ir_temperature(Ta, sky_condition='clear', humidity_factor=1.0):
 
 ---
 
+## Calibrating to Real Sensors (Important)
+
+The empirical `get_ir_temperature()` model is only a **generic estimate**. Its
+clear-sky reading rises ~0.36 °C per °C of ambient temperature. Real units
+frequently track ambient much more strongly (**0.8–1.2 °C/°C**) in warm/humid
+air, at low elevation, or during the day. When the model is too shallow, the
+optimizer flattens the *model* while the user's *real* corrected sky temperature
+keeps drifting with ambient (false "cloudy"/"unsafe" alerts on clear nights).
+
+**Diagnosis from the field:** a German user's 24 h min/max clear-sky readings
+were Ta=22 °C → Tsky=−2 °C and Ta=42 °C → Tsky=+11 °C with K=(48,73,0,89,80,25,
+30). Backing out the raw signal gave `Ts ≈ 1.18·Ta − 17`, i.e. the sky tracked
+ambient at **1.18 °C/°C** vs the model's 0.36 — the root cause of the drift.
+
+**Fix (data-driven):** recover the real raw reading from observed corrected
+values and re-optimize against it.
+
+```
+Ts_real = Tsky_observed + Td(Ta, active_K)   # active_K = K in the unit when measured
+fit  Ts_real = slope * Ta + intercept        # straight line through the points
+re-optimize K so  (slope*Ta + intercept) - Td(Ta, K)  is flat at -18°C
+```
+
+- **Python:** `python cloudwatcher_optimizer --calibrate`
+  (`calibrate_from_measurements()`, `optimize_with_real_model()`).
+- **Browser:** the *“Calibrate from Real Measurements”* panel
+  (`calibrateFromMeasurements()`, `optimizeFromRealModel()`).
+
+Two well-separated points (a cold + a warm night) suffice; prefer **night**
+readings (daytime sun heats the sensor and exaggerates the slope). Slopes above
+~1.0 °C/°C need K1 at its max (100) **plus** the exponential term (K3–K5).
+
+> **K1 bound fix:** the optimizer previously capped K1 at 80; it now uses the
+> full hardware range (0–100), which strong ambient coupling requires.
+
 ## Optimization Algorithm
 
 ### Differential Evolution Settings
@@ -279,7 +314,9 @@ Helper Functions:
 ├── get_ir_temperature()   # IR sensor model
 ├── calculate_Tsky()       # Final corrected temp
 ├── objective_function()   # Optimization target
-└── optimize_k_factors()   # Run scipy DE
+├── optimize_k_factors()   # Run scipy DE
+├── calibrate_from_measurements()  # Recover real Ts from observed Tsky + active K
+└── optimize_with_real_model()     # Re-optimize against calibrated real sky
 ```
 
 ### JavaScript Version
@@ -290,9 +327,12 @@ Functions:
 ├── calculateTd(Ta, kFactors)
 ├── getIRTemperature(Ta, condition, humidity)
 ├── calculateTsky(Ta, kFactors, condition, humidity)
-├── runOptimization()      # Simplified grid search or similar
-├── updatePlots()          # Chart.js or similar
-└── exportResults()
+├── differentialEvolution()        # Full DE port (matches scipy)
+├── optimizeKFactors()             # Optimize against the generic model
+├── calibrateFromMeasurements()    # Recover real Ts from observed Tsky + active K
+├── optimizeFromRealModel()        # Re-optimize against calibrated real sky
+├── updatePlots()                  # Plotly 2x2 charts (+ calibration overlay)
+└── parseMeasurements()            # Parse "Ta, Tsky" text input
 
 UI Elements:
 ├── Climate sliders (min/max temp, humidity)
@@ -391,6 +431,7 @@ def test_cloudy_above_threshold():
 | 1.0 | 2024-01 | Initial Python version with matplotlib GUI |
 | 1.1 | 2024-01 | Added Lunatico reference line, improved layout |
 | 1.2 | 2024-01 | JavaScript/HTML version for browser use |
+| 1.3 | 2026-06 | Real-measurement calibration (Python `--calibrate` + browser panel); K1 optimizer bound raised 80→100 |
 
 ---
 
@@ -402,4 +443,4 @@ def test_cloudy_above_threshold():
 
 ---
 
-*Last updated: January 2024*
+*Last updated: June 2026*

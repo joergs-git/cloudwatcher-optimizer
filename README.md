@@ -216,6 +216,50 @@ python cloudwatcher_optimizer_interactive.py --cli
 
 Follow the prompts to enter your climate profile and current K-factors.
 
+### Calibrate to Your Real Sensor (Recommended for Stubborn Drift)
+
+The built-in sky model is only a generic *estimate* of how a clear sky reads on
+the IR sensor. In that estimate the clear-sky reading rises only ~0.36 °C per °C
+of ambient temperature. **Real sensors and sites often track ambient far more
+strongly (0.8–1.2 °C/°C)** — in warm/humid air, at low elevation, or during the
+day. When that happens, a normal optimization flattens the *model* but your
+*actual* corrected sky temperature still drifts up and down with the outside
+temperature (it keeps following the ambient curve and can trip false "cloudy"/
+"unsafe" alerts on clear nights).
+
+The fix is to tune the K-factors to **your** sensor using a few real readings.
+
+**How it works:** the CloudWatcher shows the corrected sky temperature
+`Tsky = Ts − Td`. Given the K-factors that were active when you took a reading,
+the tool recovers the true raw value `Ts = Tsky_observed + Td(Ta, active K)`,
+fits a straight line through your points, and re-optimizes against that.
+
+**Browser version** — use the *“Calibrate from Real Measurements”* panel:
+
+1. Set the K1–K7 sliders to the values **currently in your device**.
+2. Enter clear-sky readings as `Ta, Tsky` (one per line) — the ambient
+   temperature and the sky temperature shown in the app at the same moment.
+   Two well-separated points (a cold and a warm night) already work; more is
+   better. **Prefer night readings** — daytime sun heats the sensor and
+   exaggerates the drift.
+3. Click **Calibrate & Optimize**. The plot overlays your measured points, your
+   sky under the current K-factors (passes through the points), and your sky
+   under the optimized K-factors (should be flat at ~−18 °C).
+
+**Python version:**
+
+```bash
+python cloudwatcher_optimizer_interactive.py --calibrate
+```
+
+You are prompted for your climate range, the K-factors active at measurement
+time, and your `Ta,Tsky` clear-sky readings; it prints a calibrated K-factor set.
+
+> **Note on the K1 range.** A strong ambient coupling needs a large linear
+> correction, so the optimizer now uses the full hardware range for K1 (0–100)
+> instead of capping it at 80. Slopes above ~1.0 °C/°C also require the
+> exponential term (K3–K5), which is why a calibrated set may switch K3 on.
+
 ---
 
 ## Understanding the Physics
