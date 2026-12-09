@@ -8,6 +8,7 @@
 <!--
   ============================================================================
   AAG CloudWatcher Solo - K-Factor Optimizer (Browser Version)
+  Version 1.3 (2026-12): Max Temp slider extended to 55 °C, Arabian Gulf preset
   ============================================================================
 
   This is a self-contained HTML/JavaScript port of the Python cloudwatcher_optimizer.
@@ -236,6 +237,7 @@
         <option value="continental_us">Continental US / Midwest (-20 to 35 °C)</option>
         <option value="southwest_us">Southwest US / Desert (-5 to 42 °C)</option>
         <option value="australia">Australia / Temperate (0 to 40 °C)</option>
+        <option value="arabian_gulf">Arabian Gulf / Desert Coast (8 to 52 °C)</option>
         <option value="custom">Custom</option>
       </select>
       <div class="slider-row">
@@ -245,7 +247,7 @@
       </div>
       <div class="slider-row">
         <label>Max Temp (°C)</label>
-        <input type="range" id="slTmax" min="15" max="45" value="30" step="1">
+        <input type="range" id="slTmax" min="15" max="55" value="30" step="1">
         <span class="val" id="valTmax">30</span>
       </div>
       <div class="slider-row">
@@ -338,6 +340,12 @@
 // humidity_factor adjusts the IR sensor model:
 //   < 1.0 = dry air (less atmospheric IR emission, sensor sees colder sky)
 //   > 1.0 = humid air (more atmospheric IR emission, sensor sees warmer sky)
+//
+// Note on arabian_gulf: the air there is very dry by day but humid at night
+// (10% to 95% RH). The correction model has no humidity input, so the preset
+// is fitted for the humid night side (1.2): this is the lowest factor that
+// keeps simulated clear sky below the -13°C limit even at the humid extreme
+// (1.3). Dry periods then simply read colder, which is the harmless direction.
 const CLIMATE_PRESETS = {
   north_germany:   { name: "North Germany",               temp_min: -10, temp_max: 30, humidity_factor: 1.0  },
   south_germany:   { name: "South Germany (Alpine)",      temp_min: -15, temp_max: 28, humidity_factor: 0.95 },
@@ -347,6 +355,7 @@ const CLIMATE_PRESETS = {
   continental_us:  { name: "Continental US (Midwest)",     temp_min: -20, temp_max: 35, humidity_factor: 0.95 },
   southwest_us:    { name: "Southwest US (Desert)",        temp_min:  -5, temp_max: 42, humidity_factor: 0.7  },
   australia:       { name: "Australia (Temperate)",        temp_min:   0, temp_max: 40, humidity_factor: 0.85 },
+  arabian_gulf:    { name: "Arabian Gulf (Desert Coast)",  temp_min:   8, temp_max: 52, humidity_factor: 1.2  },
   custom:          { name: "Custom",                       temp_min: -10, temp_max: 30, humidity_factor: 1.0  },
 };
 

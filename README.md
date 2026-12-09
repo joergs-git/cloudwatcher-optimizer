@@ -346,6 +346,9 @@ The tool includes several preset climate profiles:
 | **Continental US** | -20 to 35°C | 0.95 | Midwest, Great Plains |
 | **Southwest US (Desert)** | -5 to 42°C | 0.7 | Arizona, Nevada, etc. |
 | **Australia (Temperate)** | 0 to 40°C | 0.85 | Southeastern Australia |
+| **Arabian Gulf (Desert Coast)** | 8 to 52°C | 1.2 | UAE, Qatar, Kuwait -- dry days, humid nights |
+
+The temperature sliders cover -30 to 10°C (minimum) and 15 to 55°C (maximum), so hot desert sites can be entered directly.
 
 ### Humidity Factor Guide
 
@@ -409,6 +412,15 @@ The simple formula assumes a constant relationship between ambient temperature a
 ### Q: How accurate is the simulation?
 
 The tool uses an empirical model based on typical IR sensor behavior. Your actual sensor may vary slightly. The optimization provides an excellent starting point, but field validation is recommended.
+
+### Q: My sky temperature rises at night when humidity goes up. Can K-factors fix that?
+
+Only partly. The correction model has a single input (ambient temperature), and this tool assumes one fixed humidity level. A site where the air swings from very dry days to very humid nights (desert coasts, for example) cannot get a perfectly flat line from any K-factor set. What helps:
+
+- **Optimize for your night-time temperature range only** -- that is when the observatory operates. A daytime dip towards colder readings is harmless (colder = clearer).
+- **Set the humidity factor for the humid side** (1.2-1.3, see the *Arabian Gulf* preset), so humid clear nights stay below the clear threshold. Dry periods then simply read colder.
+- If the graph still falls as it gets warmer and rises as the night cools, **lower K1 in steps of 5**.
+- At very high humidity, check that the rise is not real: haze, fog or dew on the sensor window do raise the reading.
 
 ### Q: Can I use this for other cloud sensors?
 

@@ -221,9 +221,14 @@ CLIMATE_PRESETS = {
     'continental_us':   ClimateProfile("Continental US (Midwest)", -20, 35, 12, 0.95),
     'southwest_us':     ClimateProfile("Southwest US (Desert)", -5, 42, 20, 0.7),
     'australia':        ClimateProfile("Australia (Temperate)", 0, 40, 18, 0.85),
+    'arabian_gulf':     ClimateProfile("Arabian Gulf (Desert Coast)", 8, 52, 28, 1.2),
     'namibia':          ClimateProfile("Namibia (Desert)", 5, 40, 22, 0.65),
 }
 ```
+
+**Slider limits (both versions)**: Min Temp -30 to 10°C, Max Temp 15 to 55°C (was 45°C until v1.3), humidity factor 0.7 to 1.3 in steps of 0.05. A preset must stay inside these limits, otherwise the browser clamps the slider silently.
+
+**Why `arabian_gulf` uses 1.2 although it is a desert**: the air is very dry by day but humid at night (10-95% RH). Fitted with the desert factor 0.7, a humid clear night simulates at -12 to -5°C (false "cloudy"). 1.2 is the lowest factor that keeps simulated clear sky below -13°C even at the humid extreme 1.3 (max -14.2°C); dry periods read colder (-21 to -33°C), cloudy stays above -7.8°C. Result for the preset: K1=30 K2=-53 K3=0 K6=25 K7=30, std 1.58°C, range 5.24°C (not flat -- that is the honest result for this climate). Relaxing the K1 lower bound below 30 was tested and gains almost nothing (std 1.55°C).
 
 ---
 
@@ -243,6 +248,8 @@ CLIMATE_PRESETS = {
 ❌ Rapid weather changes
 ❌ Sensor aging/calibration drift
 ❌ Local obstructions (trees, buildings)
+❌ Humidity changes that do not follow temperature (the model has no humidity input; e.g. dry days / humid nights on desert coasts)
+❌ Sun-heated sensor housing by day (inflates Ta; Tsky drops by roughly 0.4-0.5°C per °C of over-temperature at K1 of 35-47)
 
 ### Wind Problem (From Forum Discussion)
 
@@ -304,11 +311,75 @@ UI Elements:
 
 ---
 
+## Log-Based Fitting (Concept -- not implemented yet)
+
+**Why**: The optimizer fits K-factors against a *synthetic* clear-sky model (`getIrTemperature` / `get_ir_temperature`), not against the user's sensor. Sites that deviate from that model get K-factors that are flat only in the simulation. Trigger: user report from the Abu Dhabi desert (2026-12, 8-52°C, 10-95% RH) -- sky temperature rises on humid nights and drops about 7°C by day. Fitting against the site's own log removes the model assumption.
+
+### Verified facts about the data (Lunatico manuals, checked 2026-12)
+
+- **Windows software**: optional "User Data File" (.csv, Setup -> Network tab). Content *and column order are user-defined* ("File Structure" menu); written on every reading by default (interval configurable); optional "Debug" content. Humidity and dew point are available since v8.3.1.
+- **`aag_sld.dat`** (Boltwood format): one line = last reading only. Fields: date, time, temp scale, wind scale, sky temp, ambient temp, sensor temp, wind, humidity, dew point, heater %, rain flag, wet flag, elapsed time, elapsed days, cloud flag (1 clear / 2 light clouds / 3 very cloudy), wind flag, rain flag, darkness flag (1 dark / 2 dim / 3 daylight), roof close flag, safe flag. No history unless a third party polls it. `aag_json.dat` exists too (fields undocumented).
+- **Solo**: `userdata.csv` on a USB stick (appended), `http://aagsolo/cgi-bin/cgiHistData` (up to 48 h), `cgiLastData` (last reading), `cgiGetDataFile?<file>`. Field names are not documented by Lunatico; the layout below was read from a real Solo (CloudWatcher FW 5.89, 2026-12-09):
+  - **`cgiLastData`**: `key=value` lines -- `dataGMTTime` (`YYYY/MM/DD HH:MM:SS`), `cwinfo`, `clouds` (corrected sky temp), `cloudsSafe`, `temp` (ambient), `wind`, `windSafe`, `gust`, `rain`, `rainSafe`, `lightmpsas`, `lightSafe`, `switch`, `safe`, `hum`, `humSafe`, `dewp`, **`rawir`** (raw IR sky temp), `abspress`, `relpress`, `pressureSafe`. `wind`/`gust` are `-1` without anemometer. Checked on three readings: `rawir - clouds` equals Td of the active K-factors.
+  - **`cgiHistData`**: plain text, pipe-separated, **no header, newest line first**, 1500 lines at a 2-minute interval (= 50 h), GMT. Columns: `1` timestamp `YYYY-MM-DD HH:MM:SS` | `2` ambient temp | `3` `clouds` (corrected sky temp) | `4` rain sensor value | `5` 10-100, probably rain-heater % (unconfirmed) | `6` light in mpsas | `7`,`8` wind and gust (empty without anemometer; `0|0` or e.g. `3|8` with one) | `9` humidity % | `10` dew point | `11` relative pressure. Temperatures have 0.1°C resolution. **No `rawir` column** -> the raw reading must be recovered with the active K-factors (pipeline step 2).
+  - Glitch to filter: an isolated sample with `clouds` = `0.0` between normal neighbours (seen once in 1500 lines; the Solo changelog 4.5 mentions this bug).
+  - **Formula check against the device**: with K = 100 / -5 / 30 / 59 / 117 / 25 / -30 the Solo reported `rawir - clouds` = 9.96 at `temp` = 7.46; `calculateTd` gives 9.96 (three readings, all within 0.01°C). So the tool's Td including T67 (log10, K7/100) is exactly what the firmware computes. Usable as a unit-test vector.
+  - Night filter: `lightmpsas` sits at about 10 by day and at 16.5-19 at night on that unit, so a threshold around 17 separates them.
+  - Only 50 h are kept, so a usable log needs repeated fetches merged by timestamp (or a poller on `cgiLastData`, which gives `rawir` directly).
+  - On that unit the HTTPS endpoint asks for a password (HTTP Basic) while plain HTTP serves both endpoints openly.
+- **Ta used by the correction** = temperature of the RH sensor if installed, otherwise the IR sensor's own temperature (Solo: selectable "Source of ambient temperature").
+- **All K = 0** makes the device report the raw IR reading (manual, Appendix 6).
+- **Lunatico's own tuning** (Appendix 7) is done by eye on a clear day: downward trend with rising Ta -> more correction (K1 33->38 below 25°C; K3 4-10 with K4=K5=100 above 30°C); horizontal but offset -> K2. No guidance for K6/K7.
+- The INDI driver (`indi-aagcloudwatcher-ng`) applies K1-K5 only (no T67).
+- Lunatico hosts a copy of this tool at `lunaticoastro.com/aagcw/cloudwatcher_optimizer.html` -- repo changes do not reach it automatically.
+
+### Pipeline
+
+1. **Import** (browser, `FileReader`, the file never leaves the machine): auto-detect delimiter (`,` `;` tab), decimal comma and °C/°F; map columns by header with a manual mapping fallback (the order is user-defined, see above). Required: timestamp, sky temperature, ambient temperature. Optional: humidity, dew point, light/darkness, rain, wind, cloud flag.
+2. **Recover the raw IR reading**: if only the corrected sky temperature is logged, invert it exactly with the K-factors that were active while logging: `Ts = Tsky_logged + calculateTd(Ta, K_logged)`. The user enters those K-factors (the K sliders already exist). The K-factors must be constant over the log, or the log is split per K-set. No need to run the device with K=0, so cloud protection stays active.
+3. **Keep relevant samples**: night only (darkness flag / light value, else sun altitude from timestamp + coordinates), no rain/wet. Daytime is excluded on purpose: a sun-heated housing distorts Ta and the observatory is closed anyway.
+4. **Find the clear-sky curve without labels**: clouds can only make the sky reading *warmer*, so clear sky is the lower envelope of Ts over Ta. Bin by Ta (1-2°C) and take a low quantile (5-10%) of Ts per bin; additionally drop samples with high short-term scatter (passing clouds). Optional override: the user marks known-clear nights.
+5. **Fit**: reuse `differentialEvolution` and the structure of `objectiveFunction`, but feed the measured envelope instead of `getIrTemperature(Ta, 'clear', hf)` (make the clear-sky source a parameter: synthetic model or empirical table). Each Ta bin counts once, so frequent temperatures do not dominate. Cloud-separation term: upper quantile of the measured data instead of the synthetic 'cloudy' curve.
+6. **Humidity** (the model has no humidity input, so this is diagnosis plus a safe choice, not a fit):
+   - Fitting on real night data already absorbs the part of the humidity cycle that follows temperature (cool night = humid) -- exactly what the synthetic model cannot do.
+   - Place the *upper* edge of the clear-night band (e.g. 95th percentile of Tsky over clear samples) below the clear limit with a margin, instead of centering the mean on -18°C: "no false alarm on humid clear nights".
+   - Show residual Tsky vs. humidity / dew point and state in °C what K-factors cannot remove.
+   - Recommend the Clear/Cloudy/Overcast limits from the measured distributions; for such sites this may help more than K-tuning.
+   - Beyond the device: a correction that uses Ta *and* dew point cannot be loaded into the CloudWatcher; it would have to live in external safety logic. Out of scope for this tool.
+7. **Validate and warn**: fit on some nights, test on others; show the logged Tsky series with old vs. new K-factors and the number of clear samples above the limit before/after. Mark the Ta range covered by data; outside it fall back to the synthetic model and say so.
+
+### First real-data result (Solo in southern Europe, 50 h, December 2026)
+
+Clear throughout (high pressure, 1031-1035 hPa; assumed from steady readings, not confirmed by camera). Ambient 5.4-25.2°C, humidity 34-87%. Active K-factors came from this optimizer at a dry setting (K1=43 K2=113 K3=0 K6=25 K7=19).
+
+- The correction made things *worse* than no correction: raw IR varied by std 1.85°C over the 50 h, the corrected sky temperature by 3.32°C.
+- Clear nights read -11.6°C on average (687 of 755 night samples above -13°C), clear days -17.3°C. Same pattern as the Abu Dhabi report: warm at night, cold by day.
+- Sky depression `Ta - Ts`: 22.9°C at night (82% RH) vs 30.4°C by day (54% RH). Dew point was *higher* by day, so it is relative, not absolute, humidity that tracks the effect.
+- **Humidity factor that makes the synthetic clear curve match the log: 1.15 at night (rms 0.69°C, as good as a free straight line with 0.64°C), 0.92 by day (rms 2.46°C, poor)**. The Mediterranean preset's 0.9 is 5.9°C off at night.
+- Re-running the *unchanged* optimizer with 0-35°C and humidity factor 1.15 gives K1=46 K2=46 K3=0 K6=25 K7=20. Applied to the logged raw values: nights -17.8°C mean, std 0.62°C, max -16.0°C (no sample above -15°C); days -21.6°C. Synthetic cloudy curve still reads -3.7 to +5.4°C.
+- Not validated: real clouds (none in the log), summer nights (night range was only 6.5-13.7°C).
+
+**Consequence for the build order**: the cheapest useful feature is *"calibrate the humidity factor from a log"* -- one fitted parameter, then the existing optimizer runs as it is. It works with 50 h of data, where a free 7-parameter fit would be badly under-determined. The envelope fit (steps 4-5) only pays off with weeks of data.
+
+### Data needed from a user
+
+2-4 weeks of log including several clear nights across the site's night-time temperature range, sample interval of 5 minutes or shorter, the K-factors active during logging, the ambient source (RH or IR sensor) and the device type (Windows software or Solo).
+
+### Open points
+
+- Solo `cgiHistData` / `cgiLastData` layout: settled (see above). Still unknown: layout of the Solo `userdata.csv` and of a typical Windows user data file.
+- The Solo history has no raw IR value, so step 2 (inversion with the active K-factors) is mandatory for it.
+- The first real sample (northern Europe, December, 50 h) was overcast throughout (`clouds` -6.7 to -1.3, never clear): fine as a format reference, useless for fitting. A fit needs a site and period with clear nights.
+- How a user collects more than 50 h: merge repeated `cgiHistData` downloads in the browser, or a small poller script.
+- Suggested build order: (1) import of a Solo `cgiHistData` dump + active K-factors, night filter, humidity-factor calibration, measured points drawn over the synthetic curve; (2) old vs. new K-factors scored on the log; (3) envelope + free fit for long logs; (4) humidity diagnosis + limit recommendation. Browser version first, Python CLI (`--log file.csv`) afterwards.
+
+---
+
 ## Future Development Ideas
 
 ### High Priority
 - [ ] Import/export K-factor configurations (JSON)
-- [ ] Historical data analysis from CloudWatcher logs (.csv)
+- [ ] Historical data analysis from CloudWatcher logs (.csv) -- concept: see "Log-Based Fitting" above
 - [ ] Comparison mode: overlay multiple configurations
 - [ ] Print-friendly report generation
 
@@ -391,6 +462,7 @@ def test_cloudy_above_threshold():
 | 1.0 | 2024-01 | Initial Python version with matplotlib GUI |
 | 1.1 | 2024-01 | Added Lunatico reference line, improved layout |
 | 1.2 | 2024-01 | JavaScript/HTML version for browser use |
+| 1.3 | 2026-12 | Max Temp slider extended from 45 to 55°C, Arabian Gulf preset (both versions), README FAQ on humid nights, log-based fitting concept |
 
 ---
 
@@ -402,4 +474,4 @@ def test_cloudy_above_threshold():
 
 ---
 
-*Last updated: January 2024*
+*Last updated: December 2026*
