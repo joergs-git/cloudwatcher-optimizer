@@ -1,0 +1,8 @@
+# macOS metadata
+.DS_Store
+
+# Local working notes and private sample logs (never publish)
+tasks/
+
+# Python bytecode
+__pycache__/

@@ -29,6 +29,7 @@ Available in two versions:
 - [How Many Calculations?](#how-many-calculations)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Calibrate From Your Own Solo Log](#calibrate-from-your-own-solo-log)
 - [Understanding the Physics](#understanding-the-physics)
 - [The Correction Model](#the-correction-model)
 - [K-Factor Reference](#k-factor-reference)
@@ -155,7 +156,9 @@ Both versions produce identical results (same physics, same algorithm, same conv
 
 ### Browser Version (Recommended -- No Installation)
 
-Simply open `cloudwatcher_optimizer.html` in any modern browser (Chrome, Firefox, Safari, Edge). Everything runs locally in your browser -- no server, no account, no installation. The only external resource is the Plotly.js charting library loaded from a CDN.
+**Use it online:** <https://joergs-git.github.io/cloudwatcher-optimizer/> always serves the latest version.
+
+Or download `cloudwatcher_optimizer.html` (attached to every [release](https://github.com/joergs-git/cloudwatcher-optimizer/releases)) and open it in any modern browser (Chrome, Firefox, Safari, Edge). Everything runs locally in your browser -- no server, no account, no installation. The only external resource is the Plotly.js charting library loaded from a CDN.
 
 ### Python Version
 
@@ -167,14 +170,14 @@ Simply open `cloudwatcher_optimizer.html` in any modern browser (Chrome, Firefox
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/cloudwatcher-optimizer.git
+git clone https://github.com/joergs-git/cloudwatcher-optimizer.git
 cd cloudwatcher-optimizer
 
 # Install dependencies
 pip install numpy scipy matplotlib
 
 # Run the tool
-python cloudwatcher_optimizer_interactive.py
+python cloudwatcher_optimizer
 ```
 
 ---
@@ -184,7 +187,7 @@ python cloudwatcher_optimizer_interactive.py
 ### Interactive GUI Mode (Default)
 
 ```bash
-python cloudwatcher_optimizer_interactive.py
+python cloudwatcher_optimizer
 ```
 
 This opens an interactive window with:
@@ -211,10 +214,38 @@ Adjust your current CloudWatcher K-factor settings (K1-K7) to see their effect i
 ### Command Line Mode
 
 ```bash
-python cloudwatcher_optimizer_interactive.py --cli
+python cloudwatcher_optimizer --cli
 ```
 
 Follow the prompts to enter your climate profile and current K-factors.
+
+---
+
+## Calibrate From Your Own Solo Log
+
+*Browser version only, since v1.4.*
+
+The climate presets only guess how humid your site is, and the humidity factor shapes the result more than any other setting. On one test site the "Mediterranean" value of 0.9 was 6°C off on clear nights; the measured value was 1.15. If you own a CloudWatcher **Solo**, the tool can take the factor from your own data instead.
+
+You need about two days of history with at least one clear night in it. Cloudy nights in between do no harm: the tool picks the clear readings out by itself.
+
+1. Open `http://<solo-ip>/cgi-bin/cgiDebugData` in your browser, select all, copy, and paste it into the **Calibrate From Solo Log** box. This page tells the tool which K-factors your Solo is using. (Alternatively set the K sliders by hand.)
+2. Open `http://<solo-ip>/cgi-bin/cgiHistData`, select all, copy, and paste it below. The Solo keeps the last 50 hours. You can paste several downloads from different days; a reading that appears twice is used once.
+3. Click **CALIBRATE**. The humidity slider moves to the measured value, and your clear-night readings appear as dots in the first plot.
+4. Set Min Temp and Max Temp for your site and click **OPTIMIZE**. The status text now shows what your Solo would have displayed on those nights, with your current and with the optimized K-factors.
+
+Instead of pasting, you can save both pages as files and pick them with **Load Files**. If a logger of your own polls the Solo and keeps a JSON series of the form `{"fields": ["t", "tempC", "skyTempC", "lightMpsas", ...], "points": [[<unix time>, ...], ...]}`, that file is accepted as well, alone or together with a Solo history. Such a series usually reaches back much further than 50 hours. If it also has a column `skyTempRawC` (the value `rawir` from `http://<solo-ip>/cgi-bin/cgiLastData`, the reading before correction), the tool uses that directly and does not need the K-factors at all.
+
+**How it works:** the Solo logs the sky temperature *after* correction. The tool undoes that correction with the active K-factors to get the raw sensor reading back and keeps the night samples. Nobody has to mark the clear ones: clouds can only make the sky read *warmer*, so at every ambient temperature the coldest readings are the clear sky. The tool takes that cold edge, keeps everything within 3°C of it, and looks for the humidity factor whose model curve fits these readings best. Only this one number is fitted, which is why two days of data are enough.
+
+**Good to know:**
+
+- The K-factors must not have been changed during the logged period. (This does not matter for a series that carries the raw reading, see above.)
+- A **"Poor fit"** warning means the result should not be used. The usual causes are K-factors that do not match the Solo, or a log that is thin cloud almost throughout.
+- A log without a clear night is rejected.
+- Your data stays in your browser. Nothing is uploaded.
+- The page cannot fetch the history from the Solo by itself, even if you give it the IP address: browsers only let a web page read data from another device if that device permits it, and the Solo does not. Hence copy and paste.
+- Log files of the Windows software are not supported yet.
 
 ---
 
@@ -380,6 +411,8 @@ The temperature sliders cover -30 to 10°C (minimum) and 15 to 55°C (maximum), 
    - Clouds should push readings above -11°C
    - Overcast should read above 0°C
 
+5. **Re-check your limits whenever you change K-factors.** New K-factors move *every* sky reading, cloudy ones included. If your Clear/Cloudy limits or the threshold that closes your roof were tuned by hand to the old K-factors, they no longer fit. Example from a real site: new K-factors made clear nights read -17.8°C instead of -11.6°C. With the roof threshold left at -4°C, clouds would have had to warm the sky by 12°C instead of 5°C before the roof closed. Moving the threshold by the same 6°C (to -10°C) kept the protection as it was.
+
 ### Recommended Thresholds
 
 These thresholds work well with properly calibrated K-factors:
@@ -421,6 +454,11 @@ Only partly. The correction model has a single input (ambient temperature), and 
 - **Set the humidity factor for the humid side** (1.2-1.3, see the *Arabian Gulf* preset), so humid clear nights stay below the clear threshold. Dry periods then simply read colder.
 - If the graph still falls as it gets warmer and rises as the night cools, **lower K1 in steps of 5**.
 - At very high humidity, check that the rise is not real: haze, fog or dew on the sensor window do raise the reading.
+- With a Solo, do not guess the humidity factor at all: [measure it from your own log](#calibrate-from-your-own-solo-log).
+
+### Q: Can the tool read the log straight from my Solo if I enter its IP address?
+
+No. A web page may only read data from another device if that device allows it (CORS), and the Solo does not send that permission. Copy the two pages into the tool as described under [Calibrate From Your Own Solo Log](#calibrate-from-your-own-solo-log); it takes a minute. The tool also cannot write K-factors to the Solo: enter them on the Solo's own configuration page.
 
 ### Q: Can I use this for other cloud sensors?
 

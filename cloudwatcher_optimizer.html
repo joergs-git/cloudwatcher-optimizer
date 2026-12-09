@@ -8,6 +8,7 @@
 <!--
   ============================================================================
   AAG CloudWatcher Solo - K-Factor Optimizer (Browser Version)
+  Version 1.4 (2026-12): Calibrate the humidity factor from a CloudWatcher Solo log
   Version 1.3 (2026-12): Max Temp slider extended to 55 °C, Arabian Gulf preset
   ============================================================================
 
@@ -200,6 +201,32 @@
   .results-box.error { background: #2e1b1b; border-color: #e74c3c; }
   .results-box.success { background: #1e3a1e; }
 
+  /* ---- Log calibration panel (v1.4): paste area + status text ---- */
+  #logInput {
+    width: 100%;
+    height: 58px;
+    padding: 5px 8px;
+    background: #2a2a4e;
+    color: #e0e0e0;
+    border: 1px solid #3a3a5e;
+    border-radius: 4px;
+    font-family: 'Courier New', monospace;
+    font-size: 0.72em;
+    resize: vertical;
+  }
+  .log-panel { flex-basis: 100%; }
+  .log-body { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .log-input { flex: 1 1 320px; max-width: 520px; }
+  .log-status {
+    flex: 2 1 320px;
+    font-family: 'Courier New', monospace;
+    font-size: 0.74em;
+    color: #a0a0c0;
+    white-space: pre-line;
+    line-height: 1.35;
+  }
+  .log-status.error { color: #e74c3c; }
+
   /* ---- Plot container fills all remaining vertical space ---- */
   .plots {
     flex: 1;
@@ -320,6 +347,39 @@
       <div class="results-box" id="resultsBox">
         <div class="title">Optimized K-Factors</div>
         <div id="resultsText">Click OPTIMIZE to calculate...</div>
+      </div>
+    </div>
+
+    <!--
+      LOG CALIBRATION PANEL (v1.4)
+      Calibrates the humidity factor from real data instead of guessing it.
+      Input is the history of a CloudWatcher Solo
+      (http://<solo-ip>/cgi-bin/cgiHistData), pasted as text or loaded from a
+      saved file. Several downloads can be pasted one after another; lines
+      with the same timestamp are used only once.
+      The page cannot download the history by itself: the Solo sends no
+      cross-origin (CORS) permission, so browsers block that request.
+      The K-factors that were active on the Solo while the log was recorded
+      are needed to turn the logged (already corrected) sky temperature back
+      into the raw sensor reading. They are taken from the Solo's debug page
+      (http://<solo-ip>/cgi-bin/cgiDebugData, line "K factors: ...") if that
+      is pasted as well, otherwise from the K sliders.
+      The panel sits on a row of its own so that the three panels above keep
+      their width.
+    -->
+    <div class="panel log-panel">
+      <h3>Calibrate From Solo Log</h3>
+      <div class="log-body">
+        <div class="log-input">
+          <textarea id="logInput" spellcheck="false" placeholder="1. Open http://&lt;solo-ip&gt;/cgi-bin/cgiDebugData, copy all, paste here (gives the active K-factors; or set the K sliders by hand).&#10;2. Open http://&lt;solo-ip&gt;/cgi-bin/cgiHistData, copy all, paste below.&#10;3. Click CALIBRATE."></textarea>
+          <input type="file" id="logFile" accept=".txt,.csv,.dat,.json,text/plain,application/json" multiple style="display:none">
+          <div class="btn-row">
+            <button class="btn-save" id="btnLogCalibrate">CALIBRATE</button>
+            <button class="btn-save" id="btnLogFile">Load Files</button>
+            <button class="btn-reset" id="btnLogClear">Clear</button>
+          </div>
+        </div>
+        <div class="log-status" id="logStatus">No log loaded.</div>
       </div>
     </div>
   </div>
@@ -858,6 +918,290 @@ async function optimizeKFactors(climate, currentKf, onProgress) {
 
 
 // ============================================================================
+// LOG CALIBRATION (v1.4)
+// ============================================================================
+// The optimizer above works on a SYNTHETIC clear-sky curve. Its one site
+// parameter is the humidity factor, and guessing it wrong shifts every result:
+// on a real site the "Mediterranean" value 0.9 was 6°C off on clear nights.
+// These functions take that guess out. From a CloudWatcher Solo history they
+//   1. read ambient temperature, corrected sky temperature and sky brightness,
+//   2. undo the Solo's correction to get the raw IR reading back:
+//        Ts = Tsky_logged + Td(Ta, K-factors active while logging)
+//      (those K-factors are read from the Solo's debug page if it was pasted
+//      too, otherwise the K sliders are taken)
+//   3. keep clear night samples only (cloudy periods in the log are found
+//      and left out, see calibrateHumidityFromLog),
+//   4. find the humidity factor whose synthetic curve fits those samples best.
+// Only ONE number is fitted, so 2 days of log are enough. The K-factors
+// themselves still come from the normal OPTIMIZE run afterwards.
+//
+// Solo history format (/cgi-bin/cgiHistData): one line per reading, no header,
+// newest first, fields separated by "|":
+//   time (GMT) | ambient | corrected sky temp | rain | heater | light (mpsas) |
+//   wind | gust | humidity | dew point | pressure
+// Also accepted: JSON weather series ({ "fields": [...], "points": [[...], ...] })
+// as written by a logger that polls the Solo. Such a series can reach back much
+// further than the Solo's own 50 hours. See parseSeriesDocument.
+
+const LOG_NIGHT_MPSAS = 17;           // sky brightness above this = night (the Solo's own "Dark" limit is usually 17)
+const LOG_CLEAR_MIN_DEPRESSION = 15;  // a clear sky reads at least this many °C below ambient;
+                                      // less than that is cloud or fog (clouds only ever read warmer)
+const LOG_GLITCH_JUMP = 4;            // one sample this far (°C) from both neighbours = firmware glitch
+const LOG_MIN_CLEAR_SAMPLES = 30;     // about one hour at the Solo's 2-minute interval
+const LOG_POOR_FIT_RMS = 1.2;         // one slider step (0.05) moves the clear-sky curve by about 1.2°C;
+                                      // a fit that misses by more than that cannot pin the factor down.
+                                      // Seen in tests: clean clear log 0.5°C, thin cloud in the log or
+                                      // wrong K-factors on the sliders 1.8°C and more
+const LOG_MAX_PLOT_POINTS = 800;      // thin out long logs before drawing them
+const LOG_ENVELOPE_QUANTILE = 0.10;   // coldest tenth of a temperature bin = clear sky, if that bin saw any
+const LOG_CLEAR_BAND = 3;             // readings up to this many °C above the clear-sky edge count as clear.
+                                      // Clear nights scatter by about 2°C, thin cloud reads 5°C and more warmer
+
+function median(arr) {
+  const s = Array.from(arr).sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/** Value below which the share q (0..1) of the numbers lies (linear interpolation). */
+function quantile(arr, q) {
+  const s = Array.from(arr).sort((a, b) => a - b);
+  const pos = (s.length - 1) * q;
+  const lo = Math.floor(pos);
+  return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (pos - lo);
+}
+
+/**
+ * Parse the text of one or more cgiHistData downloads.
+ * Returns the readings sorted by time, without duplicate timestamps (so
+ * overlapping downloads can simply be pasted together) and without glitches.
+ */
+function parseSoloHistory(text) {
+  const raw2min = [];   // readings as the Solo logs them (cgiHistData)
+  const averaged = [];  // points of a series document (already averaged over 5 to 60 minutes)
+  let skipped = 0;
+
+  // A series document pasted in pretty-printed form spans many lines: try the whole text first
+  const whole = text.trim();
+  const lines = whole.startsWith('{') && parseSeriesDocument(whole, averaged) ? [] : text.split(/\r?\n/);
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('{')) {            // a series document on one line (the usual file form)
+      if (!parseSeriesDocument(line, averaged)) skipped++;
+      continue;
+    }
+    const p = line.split('|');
+    const t = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(p[0]) ? Date.parse(p[0].replace(' ', 'T') + 'Z') : NaN;
+    const ta = parseFloat(p[1]), clouds = parseFloat(p[2]), light = parseFloat(p[5]);
+    if (!isFinite(t) || !isFinite(ta) || !isFinite(clouds)) { skipped++; continue; }
+    raw2min.push({ t, ta, clouds, light: isFinite(light) ? light : null });
+  }
+  raw2min.sort((a, b) => a.t - b.t);
+  const uniq = raw2min.filter((r, i) => i === 0 || r.t !== raw2min[i - 1].t);
+
+  // The Solo now and then logs a single wrong sky temperature (e.g. 0.0) between
+  // two normal readings. A real cloud edge also jumps, but then it stays.
+  // (Not applied to averaged points: there a lone warm point is a real cloudy hour.)
+  const clean = uniq.filter((r, i) => {
+    const a = uniq[i - 1], b = uniq[i + 1];
+    return !(a && b
+      && Math.abs(r.clouds - a.clouds) > LOG_GLITCH_JUMP
+      && Math.abs(r.clouds - b.clouds) > LOG_GLITCH_JUMP
+      && Math.abs(a.clouds - b.clouds) < LOG_GLITCH_JUMP);
+  });
+
+  const all = clean.concat(averaged).sort((a, b) => a.t - b.t);
+  const rows = all.filter((r, i) => i === 0 || r.t !== all[i - 1].t);
+  return {
+    rows, skipped,
+    duplicates: (raw2min.length - uniq.length) + (all.length - rows.length),
+    glitches: uniq.length - clean.length,
+  };
+}
+
+/**
+ * Read a JSON weather series, the compact form in which a logger that polls
+ * the Solo typically keeps its history (averaged to 5, 30 or 60 minutes):
+ *   { "fields": ["t", "tempC", ..., "skyTempC", ..., "lightMpsas", ...],
+ *     "points": [[epochSeconds, ...], ...] }
+ * Columns are found by name, so their order does not matter. skyTempC is the
+ * corrected sky temperature, like the third column of cgiHistData. A column
+ * skyTempRawC (the Solo's `rawir`: the reading before the K-factor correction)
+ * is used in its place where it is filled; such points need no K-factors.
+ * Appends the usable points to `out`; returns false if the text is no such document.
+ */
+function parseSeriesDocument(text, out) {
+  let doc;
+  try { doc = JSON.parse(text); } catch (e) { return false; }
+  if (!doc || !Array.isArray(doc.fields) || !Array.isArray(doc.points)) return false;
+  const iT = doc.fields.indexOf('t'), iTa = doc.fields.indexOf('tempC');
+  const iSky = doc.fields.indexOf('skyTempC'), iLight = doc.fields.indexOf('lightMpsas');
+  const iRaw = doc.fields.indexOf('skyTempRawC');
+  if (iT < 0 || iTa < 0 || (iSky < 0 && iRaw < 0)) return false;
+  const num = v => typeof v === 'number' && isFinite(v);
+  for (const p of doc.points) {
+    if (!Array.isArray(p) || !num(p[iT]) || !num(p[iTa])) continue;
+    const clouds = iSky >= 0 && num(p[iSky]) ? p[iSky] : null;
+    const raw = iRaw >= 0 && num(p[iRaw]) ? p[iRaw] : null;
+    if (clouds === null && raw === null) continue;
+    out.push({ t: p[iT] * 1000, ta: p[iTa], clouds, raw, light: iLight >= 0 && num(p[iLight]) ? p[iLight] : null });
+  }
+  return true;
+}
+
+/**
+ * Read the active K-factors from the text of the Solo's debug page
+ * (/cgi-bin/cgiDebugData), which carries a line like
+ *   K factors: 43 113 0 50 109 25 19
+ * Returns a K-factor object, or null if the text has no such line.
+ */
+function parseSoloKFactors(text) {
+  const m = /^\s*K factors:\s*(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s*$/m.exec(text);
+  if (!m) return null;
+  const v = m.slice(1).map(Number);
+  return { K1: v[0], K2: v[1], K3: v[2], K4: v[3], K5: v[4], K6: v[5], K7: v[6] };
+}
+
+/**
+ * Least-squares humidity factor for a list of { ta, ts } points (ts = raw IR
+ * reading). One unknown, so a plain scan is enough: 0.50 ... 1.60 in steps of 0.01.
+ */
+function fitHumidityFactor(points) {
+  let best = null;
+  for (let i = 50; i <= 160; i++) {
+    const hf = i / 100;
+    let sse = 0;
+    for (const p of points) sse += (p.ts - getIrTemperature(p.ta, 'clear', hf)) ** 2;
+    if (!best || sse < best.sse) best = { hf, sse };
+  }
+  return best;
+}
+
+/**
+ * Number of different nights a list of night-time timestamps (ms, GMT) comes from.
+ * The log is in GMT and the site can be anywhere, so the day is not cut at
+ * 0h GMT but 12 hours away from the middle of the dark hours (circular mean
+ * of the time of day); otherwise every night in the Americas would count twice.
+ */
+function countNights(times) {
+  const DAY = 86400e3;
+  let x = 0, y = 0;
+  for (const t of times) {
+    const angle = (t % DAY) / DAY * 2 * Math.PI;
+    x += Math.cos(angle);
+    y += Math.sin(angle);
+  }
+  const middleOfNight = Math.atan2(y, x) / (2 * Math.PI) * DAY;
+  return new Set(times.map(t => Math.floor((t - middleOfNight + DAY / 2) / DAY))).size;
+}
+
+/** Group { ta, ts } samples by ambient temperature rounded to 1°C. */
+function binByTemperature(samples) {
+  const byBin = new Map();
+  for (const s of samples) {
+    const k = Math.round(s.ta);
+    if (!byBin.has(k)) byBin.set(k, []);
+    byBin.get(k).push(s);
+  }
+  let bins = [...byBin.values()];
+  if (bins.some(b => b.length >= 3)) bins = bins.filter(b => b.length >= 3);   // drop stray bins
+  return bins;
+}
+
+/**
+ * Find the humidity factor that matches the clear night samples of a log.
+ *
+ * activeKf must be the K-factors the Solo used while it recorded the log
+ * (not needed for rows that carry the raw reading themselves, see parseSeriesDocument).
+ * On success the result carries the fitted factor (hfRaw), the same value
+ * snapped to the slider (hf), the fit error and the clear samples as
+ * { ta, ts } pairs with ts = raw IR reading. Otherwise result.error is set.
+ *
+ * Which samples are clear sky? Nobody labels them, but clouds only ever make
+ * the sky read WARMER. So:
+ *   1. rough cut: the sky must be at least 15°C colder than the air
+ *      (removes solid cloud and fog),
+ *   2. clear-sky edge: in every 1°C bin of ambient temperature the coldest
+ *      tenth of the readings is clear sky, provided the bin saw clear sky at
+ *      all. Each bin "votes" for the humidity factor that reproduces its cold
+ *      edge; the median vote wins, so bins that were cloudy throughout (warm
+ *      nights are often the cloudy ones) are outvoted,
+ *   3. clear samples = everything up to 3°C above that edge curve; thin cloud
+ *      reads 5°C and more warmer and is left out,
+ *   4. final fit on the median of the clear samples per bin: this describes a
+ *      typical clear night, not just the driest one.
+ * A log with clear nights only goes through unchanged (tested: same factor).
+ */
+function calibrateHumidityFromLog(rows, activeKf) {
+  // Without a light sensor value there is no way to tell night from day: use everything.
+  const hasLight = rows.some(r => r.light !== null);
+  const night = hasLight ? rows.filter(r => r.light !== null && r.light > LOG_NIGHT_MPSAS) : rows;
+
+  // Raw IR reading: taken from the log where it carries one, otherwise the
+  // Solo's correction is undone with the K-factors that were active
+  const samples = night.map(r => (r.raw != null
+    ? { t: r.t, ta: r.ta, ts: r.raw, logged: true }
+    : { t: r.t, ta: r.ta, ts: r.clouds + calculateTd(r.ta, activeKf), logged: false }));
+  const res = { total: rows.length, night: night.length, clear: 0, hasLight };
+  const fail = () => {
+    res.error = night.length === 0
+      ? 'No night samples in this log.'
+      : 'No clear night sky in this log: the sky was on average only '
+        + mean(samples.map(s => s.ta - s.ts)).toFixed(1) + '\u00b0C colder than the air (clear sky: 20\u00b0C or more). '
+        + 'Use a log with clear nights. If the K-factors were set by hand, check that they are the ones active on the Solo.';
+    return res;
+  };
+
+  // 1. rough cut
+  const candidates = samples.filter(s => s.ta - s.ts >= LOG_CLEAR_MIN_DEPRESSION);
+  if (candidates.length < LOG_MIN_CLEAR_SAMPLES) return fail();
+
+  // 2. clear-sky edge: one vote per temperature bin
+  const votes = binByTemperature(candidates).map(bin => fitHumidityFactor([{
+    ta: mean(bin.map(s => s.ta)),
+    ts: quantile(bin.map(s => s.ts), LOG_ENVELOPE_QUANTILE),
+  }]).hf);
+  const edgeHf = median(votes);
+
+  // 3. clear samples: within the band above the edge (anything colder is clear anyway)
+  const clear = candidates.filter(s => s.ts <= getIrTemperature(s.ta, 'clear', edgeHf) + LOG_CLEAR_BAND);
+  res.clear = clear.length;
+  if (clear.length < LOG_MIN_CLEAR_SAMPLES) return fail();
+
+  // 4. final fit: one point per 1°C of ambient temperature (median of the raw
+  //    readings), so that a temperature the site sat at for hours does not
+  //    outweigh the rest.
+  const bins = binByTemperature(clear)
+    .map(v => ({ ta: mean(v.map(s => s.ta)), ts: median(v.map(s => s.ts)), n: v.length }))
+    .sort((a, b) => a.ta - b.ta);
+  const best = fitHumidityFactor(bins);
+
+  res.hfRaw = best.hf;
+  res.rms = Math.sqrt(best.sse / bins.length);
+  // The humidity slider covers 0.70 ... 1.30 in steps of 0.05
+  res.hf = +Math.min(1.3, Math.max(0.7, Math.round(best.hf / 0.05) * 0.05)).toFixed(2);
+  res.points = clear;
+  res.bins = bins;
+  res.taMin = arrMin(clear.map(s => s.ta));
+  res.taMax = arrMax(clear.map(s => s.ta));
+  res.nights = countNights(clear.map(s => s.t));
+  res.rawLogged = clear.filter(s => s.logged).length;   // samples that did not need the K-factors
+  return res;
+}
+
+/**
+ * Apply a K-factor set to the clear samples of a log: what would the Solo
+ * have shown on those nights? "above" counts readings over the -13°C clear limit.
+ */
+function scoreLog(points, kf) {
+  const v = points.map(s => s.ts - calculateTd(s.ta, kf));
+  return { mean: mean(v), std: stddev(v), min: arrMin(v), max: arrMax(v), above: v.filter(x => x > -13).length, n: v.length };
+}
+
+
+// ============================================================================
 // APPLICATION STATE
 // ============================================================================
 // These variables hold the current UI state. They are updated by slider
@@ -866,6 +1210,9 @@ let climate = { temp_min: -10, temp_max: 30, humidity_factor: 1.0 };
 let currentKf = { ...DEFAULT_KF };   // User's current K-factor settings
 let optimizedKf = null;               // Result from optimizer (null until run)
 let isOptimizing = false;              // Prevents double-clicking OPTIMIZE
+let logData = null;                    // Last successful log calibration (null = no log loaded)
+let logError = '';                     // Message of a failed log calibration ('' = none)
+let logNote = '';                      // Neutral hint shown while no log is loaded ('' = none)
 
 
 // ============================================================================
@@ -970,6 +1317,22 @@ function updatePlots() {
     barConfigs.push({ name: 'OPTIMIZED', data: optClear, color: '#27ae60' });
   }
 
+  // Measured clear night samples from a Solo log (if one is loaded), drawn as
+  // dots over the simulated curves of plot 1. Each dot is a raw IR reading
+  // corrected with the K-factors in question, i.e. what the Solo would have
+  // displayed that night. Dots follow the K sliders, so they double as a
+  // "what if" check on real data.
+  if (logData) {
+    const step = Math.ceil(logData.points.length / LOG_MAX_PLOT_POINTS);
+    const pts = logData.points.filter((p, i) => i % step === 0);
+    const logTrace = (kf, name, color) => ({
+      x: pts.map(p => p.ta), y: pts.map(p => p.ts - calculateTd(p.ta, kf)), name,
+      mode: 'markers', marker: { color, size: 4, opacity: 0.35 }, xaxis: 'x', yaxis: 'y',
+    });
+    traces1.push(logTrace(currentKf, 'Log, clear nights (Current)', '#e74c3c'));
+    if (optimizedKf) traces1.push(logTrace(optimizedKf, 'Log, clear nights (OPTIMIZED)', '#27ae60'));
+  }
+
   const barNames  = barConfigs.map(c => c.name);
   const barRanges = barConfigs.map(c => arrMax(c.data) - arrMin(c.data));
   const barStds   = barConfigs.map(c => stddev(c.data));
@@ -1037,6 +1400,43 @@ function updatePlots() {
   allTraces.forEach(t => { t.showlegend = true; });
 
   Plotly.react('plotDiv', allTraces, layout, { responsive: true, displayModeBar: false });
+  renderLogStatus();
+}
+
+// Status text of the log calibration panel. Called from updatePlots(), so the
+// scores follow every slider change and every optimization run.
+function renderLogStatus() {
+  const el = $('logStatus');
+  el.className = logError ? 'log-status error' : 'log-status';
+  if (logError) { el.textContent = logError; return; }
+  if (!logData) { el.textContent = logNote || 'No log loaded.'; return; }
+
+  const d = logData;
+  const k = d.activeKf;
+  const fmt = s => `mean ${s.mean.toFixed(1)}°C  σ ${s.std.toFixed(2)}  max ${s.max.toFixed(1)}  (${s.above} of ${s.n} above -13)`;
+  const lines = [
+    `${d.clear} clear night samples from ${d.nights} night${d.nights === 1 ? '' : 's'}, of ${d.total} readings (${d.taMin.toFixed(1)} to ${d.taMax.toFixed(1)}°C)`
+      + (d.hasLight ? '' : ' – no light values, day and night mixed'),
+    d.rawLogged === d.clear
+      ? 'Raw IR read from the log itself (no K-factors needed)'
+      : (d.rawLogged > 0 ? `Raw IR read from the log for ${d.rawLogged} samples, for the rest recovered` : 'Raw IR recovered')
+        + ` with K = ${k.K1}/${k.K2}/${k.K3}/${k.K4}/${k.K5}/${k.K6}/${k.K7}`
+        + (d.kfFromSolo ? ' (read from the pasted debug page)' : ' (from the K sliders)'),
+    `Humidity factor from log: ${d.hfRaw.toFixed(2)} (fit error ${d.rms.toFixed(2)}°C)`
+      + (d.hfRaw < 0.7 || d.hfRaw > 1.3 ? ` – outside the slider, using ${d.hf.toFixed(2)}` : ''),
+  ];
+  if (d.rms > LOG_POOR_FIT_RMS) {
+    lines.push('⚠ Poor fit, do not rely on it. Usual causes: '
+      + (d.rawLogged === d.clear ? '' : 'K-factors that are not the ones active on the Solo, or ')
+      + 'thin cloud during the logged nights.');
+  }
+  lines.push(
+    `Log, current K: ${fmt(scoreLog(d.points, currentKf))}`,
+    optimizedKf
+      ? `Log, OPTIMIZED: ${fmt(scoreLog(d.points, optimizedKf))}`
+      : 'Next: set your temperature range, then click OPTIMIZE.',
+  );
+  el.textContent = lines.join('\n');
 }
 
 
@@ -1079,6 +1479,13 @@ for (const [key, s] of Object.entries(sliders)) {
   });
 }
 
+// Forget the last optimization result (used whenever its basis changes)
+function clearOptimization() {
+  optimizedKf = null;
+  $('resultsText').textContent = 'Click OPTIMIZE to calculate...';
+  $('resultsBox').className = 'results-box';
+}
+
 // Climate preset dropdown: sets slider values and clears previous optimization
 $('presetSelect').addEventListener('change', function() {
   const p = CLIMATE_PRESETS[this.value];
@@ -1088,9 +1495,7 @@ $('presetSelect').addEventListener('change', function() {
   sliders.humidity.el.value = p.humidity_factor;
   syncDisplay();
   readClimate();
-  optimizedKf = null;
-  $('resultsText').textContent = 'Click OPTIMIZE to calculate...';
-  $('resultsBox').className = 'results-box';
+  clearOptimization();
   updatePlots();
 });
 
@@ -1126,7 +1531,6 @@ $('btnOptimize').addEventListener('click', async () => {
 // Reset button: restores factory defaults and clears optimization results
 $('btnReset').addEventListener('click', () => {
   currentKf = { ...DEFAULT_KF };
-  optimizedKf = null;
   sliders.K1.el.value = 33;
   sliders.K2.el.value = 0;
   sliders.K3.el.value = 0;
@@ -1135,14 +1539,83 @@ $('btnReset').addEventListener('click', () => {
   sliders.K6.el.value = 0;
   sliders.K7.el.value = 0;
   syncDisplay();
-  $('resultsText').textContent = 'Click OPTIMIZE to calculate...';
-  $('resultsBox').className = 'results-box';
+  clearOptimization();
   updatePlots();
 });
 
 // Save button: downloads the current plot as a PNG image
 $('btnSave').addEventListener('click', () => {
   Plotly.downloadImage('plotDiv', { format: 'png', width: 1400, height: 1000, filename: 'cloudwatcher_analysis' });
+});
+
+// CALIBRATE button: read the pasted Solo data, fit the humidity factor and put
+// it on the humidity slider. The K-factors that were active on the Solo come
+// from the pasted debug page if it is there, otherwise from the K sliders.
+function runLogCalibration() {
+  logData = null;
+  logError = '';
+  logNote = '';
+  const text = $('logInput').value;
+
+  // Debug page pasted too? Then take the K-factors from it and show them on the
+  // sliders: nothing to type, nothing to get wrong. activeKf keeps the exact
+  // values even if a slider cannot show one of them.
+  const fromSolo = parseSoloKFactors(text);
+  if (fromSolo) {
+    for (const key of Object.keys(fromSolo)) sliders[key].el.value = fromSolo[key];
+    syncDisplay();
+  }
+  readKFactors();
+  const activeKf = fromSolo || currentKf;
+
+  const parsed = parseSoloHistory(text);
+  if (parsed.rows.length === 0) {
+    if (fromSolo) logNote = 'K-factors taken from the debug page. Now paste the history (cgiHistData) below it and click CALIBRATE again.';
+    else logError = 'No cgiHistData lines found. Expected lines like:\n2026-12-09 09:53:35|21.4|-20.4|3328|88|9.72|0|0|51|10.9|1032.7';
+    updatePlots();
+    return;
+  }
+  const cal = calibrateHumidityFromLog(parsed.rows, activeKf);
+  if (cal.error) {
+    logError = cal.error;
+    updatePlots();
+    return;
+  }
+  logData = cal;
+  logData.activeKf = { ...activeKf };
+  logData.kfFromSolo = !!fromSolo;
+  sliders.humidity.el.value = cal.hf;
+  syncDisplay();
+  readClimate();
+  clearOptimization();   // the previous result was computed for another humidity factor
+  updatePlots();
+}
+$('btnLogCalibrate').addEventListener('click', runLogCalibration);
+
+// Load Files button: read saved Solo pages (debug page, one or more history
+// downloads) into the paste area and calibrate. The files are read locally by
+// the browser; nothing is uploaded anywhere.
+$('btnLogFile').addEventListener('click', () => $('logFile').click());
+$('logFile').addEventListener('change', async function() {
+  const files = Array.from(this.files || []);
+  if (files.length === 0) return;
+  const texts = (await Promise.all(files.map(f => f.text()))).map(t => {
+    // A JSON series may be pretty-printed over many lines: put it on one line,
+    // so that it can stand next to other files in the paste area
+    try { return JSON.stringify(JSON.parse(t)); } catch (e) { return t; }
+  });
+  this.value = '';   // allow loading the same files again
+  $('logInput').value = texts.join('\n');
+  runLogCalibration();
+});
+
+// Clear button: drop the log and its dots; the humidity slider keeps its value
+$('btnLogClear').addEventListener('click', () => {
+  logData = null;
+  logError = '';
+  logNote = '';
+  $('logInput').value = '';
+  updatePlots();
 });
 
 
