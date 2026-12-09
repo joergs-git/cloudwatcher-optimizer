@@ -243,6 +243,7 @@ Instead of pasting, you can save both pages as files and pick them with **Load F
 - The K-factors must not have been changed during the logged period. (This does not matter for a series that carries the raw reading, see above.)
 - A **"Poor fit"** warning means the result should not be used. The usual causes are K-factors that do not match the Solo, or a log that is thin cloud almost throughout.
 - A log without a clear night is rejected.
+- After OPTIMIZE the status text compares both K-sets on **your** logged clear nights. If it says that your current K-factors are flatter than the optimized ones, keep the current ones: the optimizer flattens a model curve, and not every sky follows it. If it says that the optimized ones are "not flatter", they only move the level of your readings, and there is no need to change anything.
 - Your data stays in your browser. Nothing is uploaded.
 - The page cannot fetch the history from the Solo by itself, even if you give it the IP address: browsers only let a web page read data from another device if that device permits it, and the Solo does not. Hence copy and paste.
 - Log files of the Windows software are not supported yet.

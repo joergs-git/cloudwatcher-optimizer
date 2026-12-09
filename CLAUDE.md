@@ -312,6 +312,7 @@ Log calibration (v1.4):
 ├── fitHumidityFactor(points)            # least-squares scan 0.50-1.60; used for the edge votes and for the final fit
 ├── binByTemperature(samples)            # 1°C bins of Ta; countNights(times): nights a list of timestamps comes from
 ├── scoreLog(points, kf)                 # what the Solo would have shown on the logged clear nights with a K-set
+├── flatnessVerdict(cur, opt, taMin, taMax) # v1.4.1: status line when OPTIMIZED is not flatter on the log than the current K-set
 ├── runLogCalibration()                  # CALIBRATE handler: sets K sliders (if debug page pasted) and the humidity slider
 └── renderLogStatus()                    # status text, called from updatePlots()
 State: logData (last successful calibration), logError, logNote
@@ -393,6 +394,7 @@ Steps 2 and 3 of the pipeline for the Solo history format, then a one-parameter 
 - Result on the real 50 h log: 1.14 (fit error 0.53°C) -> slider 1.15 -> OPTIMIZE gives the same K-set as the hand analysis above. A log that is clear throughout passes steps (a)-(c) unchanged (755 of 755 night samples).
 - Robustness, tested by warming 20/40/60/80% of the night samples of the real clear log by +6°C (thin cloud) or +12°C (cloud), in one block: the factor stays at 1.13-1.16 (slider 1.15) in 15 of 16 cases. The one failure (80% thin cloud from the start of the log: 1.32) has a fit error of 1.99°C and triggers the "Poor fit" warning (`LOG_POOR_FIT_RMS` = 1.2°C, the shift of one slider step). Wrong K-factors (defaults instead of the active set) give 1.79°C and the warning too. Before the edge step existed, thin cloud passed the rough cut and pulled the factor up by up to 0.19.
 - Checked in a real browser (Chrome) with both real logs, a real debug page and a 30-day series; no console errors. Without light values the edge step picks the daytime (drier) branch of a day+night mix; the status line says "day and night mixed" in that case.
+- v1.4.1: after OPTIMIZE the spread (std) of the logged clear nights is compared for the K-set on the sliders and the optimized one (`flatnessVerdict`, margin `LOG_FLATNESS_MARGIN` = 0.1°C, the Solo's resolution). Optimized worse by more than the margin: warning "keep the current K-factors". Within the margin: note "not flatter, mainly shifts the level by x°C". Optimized better: no extra line. No verdict when the sliders already hold the optimized values.
 - Not in v1.4: Windows log files, Python version, limit recommendation, free K fit, direct fetch from the device.
 
 ### 30-day check (same site, hourly series from a logger, 2026-11-09 to 2026-12-09)
@@ -402,9 +404,21 @@ The site's own logger polls the Solo and keeps hourly averages for a month. Assu
 - 315 night hours, about half of them cloudy. The tool keeps 144 clear hours from 18 nights, Ta 7.1-17.7°C, and finds the humidity factor **1.14** (fit error 0.66°C): the same value as from the 50 h log alone, now over a 10°C range instead of 7°C.
 - The K-set from the 50 h log (K1=46 K2=46 K3=0 K4=129 K5=150 K6=25 K7=20) applied to these 144 hours: mean -17.9°C, std 1.44°C, warmest -14.5°C. No clear hour above the -13°C limit. With the K-factors active on the device: mean -12.0°C, 111 of 144 above -13°C.
 - Humidity on the clear hours: 73-90% RH. Remaining trend with the new K-set: +0.13°C per % RH (-18.6°C at 70-80%, -17.5°C at 85-90%); removing it lowers the spread only from 1.44 to 1.36°C (dew point: 1.27°C). So within this humidity range a fixed K-set is enough; a humidity-dependent correction would gain about 0.1-0.2°C. Still untested: clear nights below 70% or above 90% RH, and nights warmer than 18°C (all night hours above 18°C in that month were cloudy).
+- **Flatness, honest count**: on the 50 h log the candidate was clearly flatter than the active set (std 0.62 vs 0.85°C, trend with Ta -0.02 vs -0.31°C per °C). On 7 days it still is, slightly (1.10 vs 1.19). **On the 30 days it is not** (1.44 vs 1.39; trend +0.22 vs -0.12): the raw IR rises by 0.66°C per °C in the 50 h, but by 0.86 over the month. So over the month the candidate mainly moves the level (-12.0 -> -17.9°C), i.e. it allows standard limits instead of hand-moved ones. Whether it is flatter over the year rests on the model alone. Recommendation given to the owner: no measured reason to change that Solo now.
 - **Real clouds, first check** (the 171 night hours of that month that were not clear): candidate K-set with limits moved by 6°C (Clear < -13, Cloudy < -11, switch > -10) against the device as it runs today (Clear < -7, Cloudy < -5, switch > -4), hour by hour. The switch closes in all 100 hours in which it closes today, plus 13 borderline hours (today -4.2 to -5.5°C). No hour that is cloudy or overcast today becomes clear; 16 of 189 "clear" hours become "cloudy". The candidate is slightly stricter because the K-set shifts warm nights less (-4.0°C at 20°C) than cold ones (-6.6°C at 7°C). Hourly means, so not identical to the device's per-sample verdict.
 - A plain `Ta - Ts >= 15` filter is not enough on such a log: it let 223 hours through and gave 1.26 with a fit error of 3.1°C. Hence the edge step.
 - For a logger: store the **raw IR value** (`rawir` of `cgiLastData`) next to the corrected sky temperature, as column `skyTempRawC`. Then the series does not depend on the K-factors that were active, and stays continuous when they are changed. Checked with the 30-day series plus a synthetic raw column: same factor (1.14) with right, wrong or no K-factors.
+
+### Second site: where the synthetic model does not fit (northern Europe, hourly series, 2026-11-09 to 2026-12-09)
+
+Active K-factors 100 / -5 / 30 / 59 / 117 / 25 / -30 (hand-tuned; with K1 = 100 the correction is close to "ambient + 2.5", so the reading is roughly minus the sky depression). Limits Clear < -15, Cloudy < -11, switch > -10. Assumption: K-factors unchanged in that month.
+
+- 314 night hours, 70 of them clear by the tool (14 nights, the last one on 27 November; the device's own verdict says 74). Ta -2.2 to 8.5°C, 66-84% RH.
+- **The clear sky is only 15-18°C colder than the air there** (southern site: 23-26°C). Not known whether that is the sky (low, humid site), the sensor, or thin cloud on every "clear" night; the owner has to confirm some of the nights.
+- Raw IR rises by about 1.05°C per °C of ambient (-17.6 at -1°C, -13.9 at 2.5°C, -9.1 at 7°C). The synthetic model cannot do more than about 0.8 at any humidity factor, so the calibration ends at 1.37 (outside the slider, used as 1.30) with a fit error of 1.21°C, just above the "Poor fit" limit.
+- **The hand-tuned set beats the tool here**: on the 70 clear hours it reads -17.6°C with std 0.75 (all below -15); the optimizer's set for -10..30°C at 1.30 (54 / -3 / 0 / 200 / 148 / 25 / 1) reads -16.3°C with std 1.04. Recommendation given: leave that Solo as it is.
+- Open risk, not shown by data: a correction that grows 1:1 with temperature also shifts clouds. By the synthetic model, "cloudy" would read -13 to -15°C at 20-30°C, below the switch at -10. The model already fails on this site's winter slope, so this needs clear and cloudy nights above 10°C before anything is concluded.
+- Consequences for the tool: (1) warn when the optimized set is less flat on the user's own log than the current one (done in v1.4.1); (2) this is the case for the free fit against the measured clear-sky edge (pipeline steps 4-5), which needs months of data, ideally with the raw IR column.
 
 ### Data needed from a user
 
@@ -510,6 +524,7 @@ def test_cloudy_above_threshold():
 | 1.2 | 2024-01 | JavaScript/HTML version for browser use |
 | 1.3 | 2026-12 | Max Temp slider extended from 45 to 55°C, Arabian Gulf preset (both versions), README FAQ on humid nights, log-based fitting concept |
 | 1.4 | 2026-12 | Browser version: humidity factor calibrated from a Solo log (`cgiHistData` + optional `cgiDebugData`) or from a logger's JSON series; clear samples found by the clear-sky edge, so logs with cloudy nights work; a logged raw IR column needs no K-factors; logged clear nights shown in plot 1 and scored for current vs. optimized K-factors. Online copy on GitHub Pages, first tagged release. Python version unchanged (still 1.3) |
+| 1.4.1 | 2026-12 | Browser version: after OPTIMIZE the status text says so when the optimized K-factors are not flatter on the user's own log than the current ones (warning or note). Second real site documented, where the hand-tuned K-set beats the model-based one |
 
 ---
 
